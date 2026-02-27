@@ -23,10 +23,11 @@ let authManager, apiRequest, mqttManager;
 
 const isDev = !app.isPackaged;
 
-// === WINDOWS GPU FIX (debug mode — flags applied individually for testing) ===
-// Set WIN_GPU_FIX env or use DevTools console to test fixes interactively
+// === WINDOWS GPU FIX ===
+// Chromium's GPU compositing on Windows can cause black flashes / black screen
+// when input fields receive focus. Disabling GPU compositing fixes this.
 if (process.platform === "win32") {
-  // All fixes disabled for diagnostic build — test via DevTools console
+  app.commandLine.appendSwitch("disable-gpu-compositing");
 }
 
 function getDistPath() {
@@ -184,11 +185,8 @@ async function createWindow() {
   // Show when ready to avoid white flash
   mainWindow.once("ready-to-show", () => {
     mainWindow.show();
-    // DEBUG BUILD: open DevTools in detached window for GPU diagnosis
-    try {
+    if (isDev) {
       mainWindow.webContents.openDevTools({ mode: "detach" });
-    } catch (e) {
-      console.error("Failed to open DevTools:", e);
     }
   });
 
