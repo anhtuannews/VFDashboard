@@ -1,0 +1,82 @@
+appId: com.vf9club.vfdashboard
+productName: VFDashboard
+copyright: Copyright © 2026 VF9 Club Community
+
+directories:
+  output: electron-dist
+
+# Only include bundled main process + preload + static client files
+# No node_modules needed — everything is bundled via esbuild
+files:
+  - electron/main.bundle.mjs
+  - electron/preload.cjs
+  - dist-electron/client/**/*
+  - package.json
+  - "!src/**"
+  - "!dist/**"
+  - "!dist-electron/server/**"
+  - "!public/**"
+  - "!node_modules/**"
+  # Exclude PWA/web-only files not needed in Electron
+  - "!dist-electron/client/android-chrome-*.png"
+  - "!dist-electron/client/web-app-manifest-*.png"
+  - "!dist-electron/client/og-image.png"
+  - "!dist-electron/client/_headers"
+  - "!dist-electron/client/site.webmanifest"
+  - "!dist-electron/client/favicon-16x16.png"
+  - "!dist-electron/client/favicon-32x32.png"
+  - "!dist-electron/client/favicon.ico"
+  - "!dist-electron/client/favicon.svg"
+  - "!dist-electron/client/apple-touch-icon.png"
+  - "!dist-electron/client/favicon-96x96.png"
+  - "!dist-electron/client/_astro/*.png"
+  - "!dist-electron/client/mobile-vf3.webp"
+  - "!dist-electron/client/mobile-vf3-charging.webp"
+
+extraMetadata:
+  main: electron/main.bundle.mjs
+
+# No native modules to rebuild
+npmRebuild: false
+asar: true
+compression: maximum
+electronLanguages:
+  - en
+  - vi
+
+mac:
+  category: public.app-category.utilities
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+  icon: electron/icons/icon.icns
+  darkModeSupport: true
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  icon: electron/icons/icon.png
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+
+portable:
+  artifactName: "${productName}-${version}-portable.exe"
+
+dmg:
+  contents:
+    - x: 130
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications

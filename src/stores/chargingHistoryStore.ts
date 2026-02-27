@@ -118,6 +118,47 @@ export const chargingHistoryStore = map<ChargingHistoryState>({
 
 // --- Internal helpers ---
 
+/**
+ * Filter sessions to only include the requested VIN.
+ * The charging-sessions/search API may return sessions for ALL vehicles
+ * under the authenticated user (not VIN-filtered server-side).
+ *
+ * Smart behavior:
+ * - If any session's vehicleId matches the VIN → filter to that VIN only
+ * - If no vehicleId matches (different ID format) → keep all (assume API filtered)
+ * - Log the result for debugging
+ */
+function filterByVin(
+  sessions: ChargingSession[],
+  vin: string,
+): ChargingSession[] {
+  if (!sessions.length || !vin) return sessions;
+
+  // Check if vehicleId matches VIN format
+  const hasMatchingVehicleId = sessions.some((s) => s.vehicleId === vin);
+  if (!hasMatchingVehicleId) {
+    // vehicleId doesn't match VIN format — log and keep all
+    const sampleIds = [
+      ...new Set(sessions.slice(0, 5).map((s) => s.vehicleId)),
+    ];
+    console.log(
+      `%c[Charging] vehicleId format doesn't match VIN (${vin}), samples: ${sampleIds.join(", ")} — keeping all`,
+      "color:#9ca3af",
+    );
+    return sessions;
+  }
+
+  // vehicleId matches VIN — filter to requested VIN only
+  const filtered = sessions.filter((s) => s.vehicleId === vin);
+  if (filtered.length !== sessions.length) {
+    console.log(
+      `%c[Charging] Filtered ${sessions.length} → ${filtered.length} sessions for VIN ${vin}`,
+      "color:#f59e0b",
+    );
+  }
+  return filtered;
+}
+
 function getSessionTime(s: ChargingSession): number {
   return s.startChargeTime || s.pluggedTime || s.createdDate || 0;
 }
@@ -453,7 +494,9 @@ const REVALIDATE_SIZE = 50;
 async function backgroundRevalidate(vin: string, cached: VinCache) {
   try {
     const json = await api.getChargingHistory(0, REVALIDATE_SIZE, vin);
-    const freshSessions = extractSessions(json);
+    const rawSessions = extractSessions(json);
+    // Filter to requested VIN only (API may return all vehicles)
+    const freshSessions = filterByVin(rawSessions, vin);
     const freshTotal = extractTotalRecords(json, freshSessions.length);
 
     // Fast lookup by session key
@@ -479,6 +522,9 @@ async function backgroundRevalidate(vin: string, cached: VinCache) {
     );
 
     setCachedData(vin, merged, freshTotal);
+
+    // Guard: only update UI if this VIN is still the active one
+    if (chargingHistoryStore.get().loadedVin !== vin) return;
 
     const st = chargingHistoryStore.get();
     applyFilter(merged, st.filterMode, st.selectedYear, st.selectedMonth);
@@ -525,14 +571,17 @@ export async function fetchChargingSessions(vinCode?: string, force = false) {
     chargingHistoryStore.setKey("isLoading", false);
     chargingHistoryStore.setKey("isLoadingMore", false);
 
+    // Filter cached data to requested VIN (old caches may contain mixed vehicles)
+    const vinSessions = filterByVin(cached.sessions, vin);
+
     // Always re-apply filter with cached data for this VIN
     if (vinChanged) {
-      const smart = computeSmartDefault(cached.sessions);
-      applyFilter(cached.sessions, smart.mode, smart.year, smart.month);
+      const smart = computeSmartDefault(vinSessions);
+      applyFilter(vinSessions, smart.mode, smart.year, smart.month);
     } else {
       const st = chargingHistoryStore.get();
       applyFilter(
-        cached.sessions,
+        vinSessions,
         st.filterMode,
         st.selectedYear,
         st.selectedMonth,
@@ -635,8 +684,25 @@ export async function fetchChargingSessions(vinCode?: string, force = false) {
       }
 
       // Now that we have EVERYTHING (or attempted to), update the UI once
-      const uniqueSessions = normalizeIdSet(allSessions);
-      
+      // Filter to requested VIN only — the charging-sessions/search API may
+      // return sessions for ALL vehicles under the same account.
+      const vinFiltered = filterByVin(allSessions, vin);
+      const uniqueSessions = normalizeIdSet(vinFiltered);
+
+      // Cache data regardless of whether this VIN is still active
+      setCachedData(vin, uniqueSessions, totalRecords);
+
+      // Guard: only update UI if this VIN is still the active one.
+      // Prevents race condition where a slow VIN1 fetch overwrites
+      // VIN2's data that the user already switched to.
+      if (chargingHistoryStore.get().loadedVin !== vin) {
+        console.log(
+          `%c[Charging] Skipping UI update for ${vin} — user switched to ${chargingHistoryStore.get().loadedVin}`,
+          "color:#9ca3af",
+        );
+        return;
+      }
+
       if (vinChanged) {
         // For new vehicle, use smart default (Year or Month)
         const smart = computeSmartDefault(uniqueSessions);
@@ -654,8 +720,6 @@ export async function fetchChargingSessions(vinCode?: string, force = false) {
           currentState.selectedMonth,
         );
       }
-
-      setCachedData(vin, uniqueSessions, totalRecords);
     } catch (e: any) {
       console.error("Failed to fetch charging history:", e);
       chargingHistoryStore.setKey("error", e.message || "Unknown error");

@@ -4,6 +4,11 @@ import { parseTelemetry } from "../utils/telemetryMapper";
 import { setMqttStatus, recordMqttMessage } from "../stores/mqttStore";
 import staticAliasMap from "../config/static_alias_map.json";
 
+const isElectronRuntime = () =>
+  __ELECTRON_BUILD__ &&
+  typeof window !== "undefined" &&
+  !!window.electronAPI;
+
 // --- SigV4 URL Signing (Web Crypto API, no dependencies) ---
 
 function toHex(buffer) {
@@ -139,6 +144,37 @@ export class MqttTelemetryClient {
     if (this._destroyed) return;
     if (!vin) return;
 
+    // Electron: delegate MQTT to main process via IPC
+    if (isElectronRuntime()) {
+      this.vin = vin;
+      this._destroyed = false;
+      setMqttStatus("connecting");
+
+      // Listen for telemetry from main process
+      if (!this._electronTelemetryCleanup) {
+        this._electronTelemetryCleanup = window.electronAPI.onMqttTelemetry((_topic, messages) => {
+          recordMqttMessage();
+          const parsed = parseTelemetry(messages, this.pathToAlias);
+          if (this.onTelemetryUpdate) {
+            this.onTelemetryUpdate(this.vin, parsed, messages);
+          }
+        });
+      }
+
+      // Listen for status changes from main process
+      if (!this._electronStatusCleanup) {
+        this._electronStatusCleanup = window.electronAPI.onMqttStatus((status, message) => {
+          setMqttStatus(status, message);
+          if (status === "connected" && typeof this.onConnected === "function") {
+            this.onConnected(this.vin);
+          }
+        });
+      }
+
+      await window.electronAPI.mqttConnect(vin);
+      return;
+    }
+
     // Keep one physical MQTT connection alive when already connected.
     // Switch VIN by updating subscriptions + active VIN only.
     if (this.client && this.client.connected) {
@@ -221,6 +257,20 @@ export class MqttTelemetryClient {
   disconnect() {
     this._connectToken += 1;
     this._destroyed = true;
+
+    // Electron: disconnect via IPC and clean up listeners
+    if (isElectronRuntime()) {
+      window.electronAPI.mqttDisconnect();
+      if (this._electronTelemetryCleanup) {
+        this._electronTelemetryCleanup();
+        this._electronTelemetryCleanup = null;
+      }
+      if (this._electronStatusCleanup) {
+        this._electronStatusCleanup();
+        this._electronStatusCleanup = null;
+      }
+    }
+
     this._cleanup();
     this.onConnected = null;
     setMqttStatus("disconnected");

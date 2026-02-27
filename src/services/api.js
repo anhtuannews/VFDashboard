@@ -4,6 +4,10 @@ const SESSION_KEY = "vf_session";
 
 // Buffer before token expiry to trigger proactive refresh (5 minutes)
 const TOKEN_REFRESH_BUFFER_MS = 5 * 60 * 1000;
+const isElectronRuntime = () =>
+  __ELECTRON_BUILD__ &&
+  typeof window !== "undefined" &&
+  !!window.electronAPI;
 
 class VinFastAPI {
   constructor() {
@@ -219,7 +223,23 @@ class VinFastAPI {
     this.setRegion(region);
     this.rememberMe = rememberMe;
 
-    // Use local proxy
+    // Electron: use IPC to main process for direct Auth0 call
+    if (isElectronRuntime()) {
+      try {
+        const result = await window.electronAPI.login(email, password, region, rememberMe);
+        if (!result.success) {
+          throw new Error(result.error || "Login failed");
+        }
+        this.isLoggedIn = true;
+        this.saveSession();
+        return { success: true };
+      } catch (error) {
+        console.error("Auth Error:", error);
+        throw error;
+      }
+    }
+
+    // Web: Use local proxy
     const url = `/api/login`;
     const payload = {
       email,
@@ -305,6 +325,16 @@ class VinFastAPI {
   }
 
   async _doRefresh() {
+    // Electron: token refresh is handled automatically by main process
+    if (isElectronRuntime()) {
+      try {
+        const check = await window.electronAPI.checkAuth();
+        return check.authenticated;
+      } catch {
+        return false;
+      }
+    }
+
     try {
       const response = await fetch("/api/refresh", {
         method: "POST",
@@ -333,6 +363,11 @@ class VinFastAPI {
   }
 
   async _fetchWithRetry(url, options = {}) {
+    // Electron: use IPC to main process for direct API calls
+    if (isElectronRuntime()) {
+      return this._electronFetch(url, options);
+    }
+
     // Inject headers
     options.headers = options.headers || this._getHeaders();
 
@@ -359,6 +394,52 @@ class VinFastAPI {
     // access_token is in HttpOnly cookies (not accessible to client JS).
 
     return response;
+  }
+
+  /**
+   * Electron IPC-based fetch: extracts proxy path from URL and calls main process.
+   * Returns a Response-like object compatible with existing code.
+   */
+  async _electronFetch(url, options = {}) {
+    // Extract API path from proxy URL: "/api/proxy/ccarusermgnt/..." → "ccarusermgnt/..."
+    let apiPath = url;
+    if (apiPath.startsWith("/api/proxy/")) {
+      apiPath = apiPath.replace("/api/proxy/", "");
+    }
+    // Strip region query param (handled by main process), preserve all others (page, size, etc.)
+    const qIdx = apiPath.indexOf("?");
+    if (qIdx !== -1) {
+      const params = new URLSearchParams(apiPath.substring(qIdx + 1));
+      params.delete("region");
+      const remaining = params.toString();
+      apiPath = apiPath.substring(0, qIdx) + (remaining ? "?" + remaining : "");
+    }
+
+    const method = options.method || "GET";
+    let body = null;
+    if (options.body) {
+      body = typeof options.body === "string" ? JSON.parse(options.body) : options.body;
+    }
+
+    // Use VIN from request headers (set by _getHeaders with vinOverride) if available,
+    // to ensure the correct vehicle is used when user switches between vehicles
+    const headerVin = options.headers?.["x-vin-code"];
+    const ipcOptions = {
+      vin: headerVin || this.vin,
+      userId: this.userId,
+      region: this.region,
+    };
+
+    const result = await window.electronAPI.apiRequest(method, apiPath, body, ipcOptions);
+
+    // Return Response-like object
+    return {
+      ok: result.status >= 200 && result.status < 300,
+      status: result.status,
+      headers: { get: () => null },
+      json: async () => result.data,
+      text: async () => typeof result.data === "string" ? result.data : JSON.stringify(result.data),
+    };
   }
 
   _logProxyRoute(url, response) {
@@ -419,7 +500,16 @@ class VinFastAPI {
   }
 
   async getUserProfile() {
-    // Use new proxy endpoint that supports cookie auth
+    // Electron: fetch userinfo via IPC using internal route
+    if (isElectronRuntime()) {
+      const result = await window.electronAPI.apiRequest("GET", "__internal__/userinfo", null, { region: this.region });
+      if (result.status >= 400) {
+        throw new Error(`Failed to fetch user profile: ${result.status}`);
+      }
+      return result.data;
+    }
+
+    // Web: Use proxy endpoint that supports cookie auth
     const url = `/api/user?region=${this.region}`;
     const response = await this._fetchWithRetry(url);
 
@@ -600,6 +690,11 @@ class VinFastAPI {
   // --- KV Known-Good Aliases ---
 
   async getKnownAliases(model, year) {
+    // Electron: KV not available — return empty
+    if (isElectronRuntime()) {
+      return { aliases: [], source: "electron-no-kv" };
+    }
+
     try {
       const params = new URLSearchParams({ model });
       if (year) params.set("year", String(year));
@@ -613,6 +708,11 @@ class VinFastAPI {
   }
 
   async reportKnownAliases(model, year, aliases, discoveredBy) {
+    // Electron: KV not available — skip
+    if (isElectronRuntime()) {
+      return { success: false };
+    }
+
     try {
       const response = await fetch("/api/known-aliases", {
         method: "POST",

@@ -1,6 +1,11 @@
 import { useState, useEffect } from "react";
 import { api } from "../services/api";
 
+const isElectronRuntime = () =>
+  __ELECTRON_BUILD__ &&
+  typeof window !== "undefined" &&
+  !!window.electronAPI;
+
 export default function Login({ bgImage }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -11,7 +16,17 @@ export default function Login({ bgImage }) {
   const [regionDropdownOpen, setRegionDropdownOpen] = useState(false);
 
   useEffect(() => {
-    // Auto-redirect if already authenticated (check metadata cookie)
+    // Electron: check auth state via IPC
+    if (isElectronRuntime()) {
+      window.electronAPI.checkAuth().then((result) => {
+        if (result.authenticated) {
+          window.location.href = "/";
+        }
+      });
+      return;
+    }
+
+    // Web: Auto-redirect if already authenticated (check metadata cookie)
     if (api.isLoggedIn) {
       window.location.href = "/";
     }

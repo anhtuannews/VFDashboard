@@ -159,17 +159,22 @@ export default function VehicleHeader({ onOpenCharging, onOpenTelemetry }) {
   };
 
   const handleLogout = async () => {
-    try {
-      // Best effort server logout
-      await fetch(`${import.meta.env.PUBLIC_API_URL || ""}/api/logout`, {
-        method: "POST",
-        credentials: "include",
-      });
-    } catch (e) {
-      console.error("Logout failed", e);
+    // Electron: call IPC logout to clear memory tokens + encrypted session file
+    if (window.electronAPI) {
+      await window.electronAPI.logout();
+    } else {
+      try {
+        // Web: best effort server logout to clear HttpOnly cookies
+        await fetch(`${import.meta.env.PUBLIC_API_URL || ""}/api/logout`, {
+          method: "POST",
+          credentials: "include",
+        });
+      } catch (e) {
+        console.error("Logout failed", e);
+      }
     }
 
-    // Critical: Clear local session before redirecting
+    // Clear local session before redirecting
     // This prevents Login page from auto-redirecting back to Dashboard
     if (api && typeof api.clearSession === "function") {
       api.clearSession();

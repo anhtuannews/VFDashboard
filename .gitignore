@@ -28,3 +28,8 @@ pnpm-debug.log*
 docs/apk/
 *.chlsj
 docs/owner-manuals/
+
+# Electron
+dist-electron/
+electron-dist/
+electron/main.bundle.mjs
